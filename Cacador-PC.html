@@ -16,10 +16,12 @@ const db=await new Promise((ok,no)=>{const r=indexedDB.open('cacador-porta',1);r
 if(!db){diz('Este navegador não deixou guardar o jogo. Abra este arquivo no Chrome ou no Edge, fora da janela anônima.');return}
 const faz=(m,f)=>new Promise((ok,no)=>{const t=db.transaction('k',m),r=f(t.objectStore('k'));t.oncomplete=()=>ok(r.result);t.onerror=t.onabort=()=>no(t.error)});
 const le=k=>faz('readonly',s=>s.get(k)),poe=(k,v)=>faz('readwrite',s=>s.put(v,k)),tira=k=>faz('readwrite',s=>s.delete(k)),nomes=()=>faz('readonly',s=>s.getAllKeys());
-function receita(t){const o={partes:[],texto:t};if(!/\nfim\s*$/.test(t))throw Error('receita cortada');for(const l of t.split('\n')){const [a,...r]=l.split(' ');if(a==='codigo'||a==='parte'){if(!/^[0-9a-f]{64}$/.test(r[0]))throw Error('nome estranho');o.partes.push({n:r[0],t:+r[1]})}else if(a==='cortes')o.cortes=r.map(Number);else if(a==='versao')o.v=r[0];else if(a==='sha256')o.sha=r[0];else if(a==='novidade')o.nov=r.join(' ')}
+// Muda junto com a receita: uma receita de casca maior pede porta nova.
+const PORTA=2;
+function receita(t){const o={casca:1,partes:[],filmes:[],pacotes:[],texto:t};if(!/\nfim\s*$/.test(t))throw Error('receita cortada');for(const l of t.split('\n')){const [a,...r]=l.split(' ');if(a==='codigo'||a==='parte'){if(!/^[0-9a-f]{64}$/.test(r[0]))throw Error('nome estranho');o.partes.push({n:r[0],t:+r[1]})}else if(a==='casca')o.casca=+r[0];else if(a==='pacote'){if(!/^[a-z0-9_]+-[0-9a-f]{16}\.js$/.test(r[0])||!/^[0-9a-f]{64}$/.test(r[1]))throw Error('nome estranho');o.pacotes.push({arq:r[0],n:r[1],t:+r[2]})}else if(a==='filme'){if(/^[a-z0-9_-]+\.webm$/.test(r[0])&&/^[0-9a-f]{64}$/.test(r[1]))o.filmes.push({n:r[0],sha:r[1]})}else if(a==='cortes')o.cortes=r.map(Number);else if(a==='versao')o.v=r[0];else if(a==='sha256')o.sha=r[0];else if(a==='novidade')o.nov=r.join(' ')}
   if(!o.partes.length||!o.cortes||!/^[0-9a-f]{64}$/.test(o.sha))throw Error('receita incompleta');return o}
 async function busca(nome,vezes=4){let e;for(let i=0;i<vezes;i++){try{const c=new AbortController(),t=setTimeout(()=>c.abort(),60000);try{const r=await fetch(BASE+nome,{cache:'no-store',signal:c.signal});if(!r.ok)throw Error('resposta '+r.status);return await r.arrayBuffer()}finally{clearTimeout(t)}}catch(x){e=x;if(!navigator.onLine)break;if(i<vezes-1)await espera(700*(i+1)*(i+1))}}throw e}
-async function baixa(R){const tem=new Set(await nomes()),falta=R.partes.filter(p=>!tem.has(p.n)),tudo=falta.reduce((s,p)=>s+p.t,0);let feito=0;const fila=[...falta];
+async function baixa(R){const tem=new Set(await nomes()),falta=[...R.partes,...R.pacotes].filter(p=>!tem.has(p.n)),tudo=falta.reduce((s,p)=>s+p.t,0);let feito=0;const fila=[...falta];
   await Promise.all([1,2,3,4].map(async()=>{for(let p;p=fila.shift();){const b=await busca('partes/'+p.n+'.gz');if(await hex(b)!==p.n)throw Error('parte com defeito');await poe(p.n,b);feito+=p.t;barra(feito/tudo);diz(`Baixando a versão ${R.v}: ${(feito/1e6).toFixed(0)} de ${(tudo/1e6).toFixed(0)} MB`)}}));return falta.length}
 async function monta(R){const L=[];for(const p of R.partes){const b=await le(p.n);if(!b)throw Error('falta uma parte');L.push(new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()))}
   const arte=L.slice(1),b=new Uint8Array(R.cortes.reduce((s,n)=>s+n,0));let o=0,c=0,g=0,q=0;
@@ -27,16 +29,19 @@ async function monta(R){const L=[];for(const p of R.partes){const b=await le(p.n
   if(await hex(b)!==R.sha)throw Error('jogo montado diferente');return new TextDecoder().decode(b)}
 let boa=await le('boa').then(t=>t&&receita(t)).catch(()=>null),R=boa,aviso='';const ruim=await le('ruim');
 try{const n=receita(new TextDecoder().decode(await busca('versao.txt',boa?2:4)));if(n.sha!==ruim)R=n;else aviso='A versão nova não abriu aqui; abrindo a anterior'}catch(e){aviso='Sem internet: abrindo a versão guardada'}
+if(R&&R!==boa&&R.casca>PORTA){aviso='Saiu uma porta nova: baixe de novo o Cacador-PC.html. O progresso continua'+(boa?'. Abrindo a versão guardada':'');if(!boa)return falhou(aviso);R=boa}
 if(R&&R!==boa&&R.sha!==boa?.sha){try{await baixa(R)}catch(e){R=boa;aviso='A versão nova não terminou de baixar; abrindo a guardada'}}
 async function falhou(t){diz(t);$('botoes').innerHTML='<button>Tentar de novo</button>';$('botoes').firstChild.onclick=()=>location.reload()}
 if(!R)return falhou('Não consegui baixar o jogo. Confira a internet.');
 diz(aviso||`Abrindo a versão ${R.v}`);barra(1);let html;
-try{html=await monta(R)}catch(e){for(const p of R.partes){const b=await le(p.n);if(!b||await hex(b)!==p.n)await tira(p.n)}return falhou('Uma parte do jogo se perdeu no computador. Vou baixar de novo.')}
+try{html=await monta(R);const P={};for(const p of R.pacotes){const b=await le(p.n);if(!b)throw Error('falta um pacote');const t=await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();if(!p.arq.includes('-'+(await hex(t)).slice(0,16)+'.'))throw Error('pacote diferente');P[p.arq]=URL.createObjectURL(new Blob([t],{type:'text/javascript'}))}window.pacotesEm=P}catch(e){for(const p of [...R.partes,...R.pacotes]){const b=await le(p.n);if(!b||await hex(b)!==p.n)await tira(p.n)}return falhou('Uma parte do jogo se perdeu no computador. Vou baixar de novo.')}
 // Duas aberturas seguidas que não chegam ao fim: a versão é desfeita, como no aplicativo.
 const tent=await le('tentativa')||{},n=tent.sha===R.sha?tent.n+1:1;
 if(n>2&&boa&&boa.sha!==R.sha){await poe('ruim',R.sha);return location.reload()}
 await poe('tentativa',{sha:R.sha,n});if(aviso)await espera(1200);
 document.open();document.write(html);document.close();html=null;
 for(let i=0;i<240&&!window.oficinaPronta;i++)await espera(500);
-if(window.oficinaPronta){await poe('boa',R.texto);await tira('tentativa');if(R.sha!==boa?.sha)await tira('ruim');const usa=new Set([...R.partes.map(p=>p.n),'boa','ruim']);for(const k of await nomes())if(!usa.has(k))await tira(k)}
+if(window.oficinaPronta){await poe('boa',R.texto);await tira('tentativa');if(R.sha!==boa?.sha)await tira('ruim');const usa=new Set([...R.partes.map(p=>p.n),...R.pacotes.map(p=>p.n),...R.filmes.map(f=>f.n),'boa','ruim']);for(const k of await nomes())if(!usa.has(k))await tira(k)}
+// Os filmes das cinemáticas vêm depois do jogo aberto, sem segurar ninguém. Sem eles, a cena usa o desenho por código.
+window.filmesEm={};for(const f of R.filmes)try{let b=await le(f.n);if(!b||await hex(b)!==f.sha){b=await busca('filmes/'+f.n);if(await hex(b)!==f.sha)continue;await poe(f.n,b)}window.filmesEm[f.n]=URL.createObjectURL(new Blob([b],{type:'video/webm'}))}catch(e){}
 })()</script></body></html>
